@@ -1,12 +1,6 @@
 ---
 name: binance-semiauto
-description: >
-  Operador semi-automático de Binance spot (cuenta personal, Binance Colombia o Binance.com).
-  Analiza pares con una estrategia al estilo Freqtrade, hace backtests, propone tickets de
-  compra/venta y SOLO ejecuta cuando el usuario escribe literalmente "SI <ticket>". Úsalo cuando
-  el usuario pida ver su cuenta o saldo de Binance, analizar BTC/ETH/SOL u otro par de la
-  whitelist, hacer un backtest, comprar, vender o cerrar una posición, revisar stops, o detener
-  todo ("para todo", kill switch). Requiere el servidor MCP "binance" (binance-semiauto).
+description: 'Operador semi-automático de Binance spot (cuenta personal, Binance Colombia o Binance.com). Analiza pares con una estrategia al estilo Freqtrade, hace backtests, propone tickets de compra/venta y SOLO ejecuta cuando el usuario escribe literalmente "SI" seguido del número de ticket (por ejemplo "SI T0007"). Úsalo cuando el usuario pida ver su cuenta o saldo de Binance, analizar BTC/ETH/SOL u otro par de la whitelist, hacer un backtest, comprar, vender o cerrar una posición, revisar stops, o detener todo ("para todo", kill switch). Requiere el servidor MCP "binance" (binance-semiauto).'
 ---
 
 # Binance semi-automático
