@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "ask": [
+      "mcp__binance__execute_ticket",
+      "mcp__binance__resume"
+    ]
+  }
+}

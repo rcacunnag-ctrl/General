@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "binance": {
+      "command": "python",
+      "args": ["C:\\ruta\\a\\binance-semiauto\\server.py"],
+      "env": {
+        "BSA_CONFIG": "C:\\ruta\\a\\binance-semiauto\\config.json",
+        "BINANCE_API_KEY": "PEGUE_AQUI_SU_CLAVE_TESTNET_NUNCA_EN_EL_CHAT",
+        "BINANCE_API_SECRET": "PEGUE_AQUI_SU_SECRETO_TESTNET_NUNCA_EN_EL_CHAT"
+      }
+    }
+  }
+}
