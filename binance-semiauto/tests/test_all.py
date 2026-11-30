@@ -57,6 +57,157 @@ class FakeEx:
         self.calls.append("sync")
 
 
+class FakeLiveEx(FakeEx):
+    """Exchange simulado para testnet/live: registra órdenes y permite marcar patas ejecutadas."""
+    def __init__(self, candles, oco_fails=False):
+        super().__init__(candles)
+        self.orders, self.status, self.oco_fails, self.cancelled = [], {}, oco_fails, []
+
+    def free(self, asset):
+        return 1000.0
+
+    def market_buy(self, symbol, quote_qty, cid):
+        p = self.price(symbol)
+        self.orders.append(("BUY", cid))
+        return {"symbol": symbol, "executedQty": str(quote_qty / p), "cummulativeQuoteQty": str(quote_qty),
+                "fills": []}
+
+    def market_sell(self, symbol, qty, cid):
+        p = self.price(symbol)
+        self.orders.append(("SELL", cid))
+        return {"symbol": symbol, "executedQty": str(qty), "cummulativeQuoteQty": str(qty * p), "fills": []}
+
+    def oco_sell(self, symbol, qty, tp, stop, list_id, tp_id, sl_id):
+        if self.oco_fails:
+            raise ExchangeError("PERCENT_PRICE_BY_SIDE")
+        self.orders.append(("OCO", list_id, tp, stop))
+        return {"orderListId": 1}
+
+    def stop_loss_limit(self, symbol, qty, stop, cid):
+        self.orders.append(("STOP", cid, stop))
+        return {}
+
+    def cancel_order_list(self, symbol, list_id):
+        self.cancelled.append(list_id)
+        return {}
+
+    def cancel(self, symbol, cid):
+        self.cancelled.append(cid)
+        return {}
+
+    def order(self, symbol, cid):
+        return self.status.get(cid, {"status": "NEW"})
+
+
+class TestTicketsAndProtection(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.candles = make_candles(400)
+        self.now = self.candles[-1]["close_t"] + 1000
+
+    def engine(self, ex=None, **over):
+        cfg = cfg_base(self.tmp, **over)
+        return Engine(cfg, exchange=ex or FakeEx(self.candles), clock=lambda: self.now)
+
+    def test_ticket_shows_all_variables(self):
+        tk = self.engine().propose_entry("BTCUSDT")
+        for k in ("stake", "monto_sugerido", "calculo_monto", "stop_price", "take_profit_price",
+                  "take_profit_pct", "comision_estimada_usdt", "max_loss", "ganancia_neta_si_take_profit",
+                  "ordenes_de_proteccion", "escenario", "timeframe", "riesgo_pct_capital"):
+            self.assertIn(k, tk)
+        self.assertAlmostEqual(tk["take_profit_price"], tk["ref_price"] * 1.04, places=4)
+        self.assertGreater(tk["max_loss"], 0.6)  # 3% de 20 + costos
+
+    def test_risk_based_stake(self):
+        e = self.engine(risk_per_trade_pct=0.0005)  # 0,05% de 1000 / 3% = 16,66
+        tk = e.propose_entry("BTCUSDT")
+        self.assertAlmostEqual(tk["stake"], 16.66, places=2)
+        e2 = self.engine(risk_per_trade_pct=0.01)  # 333 -> limitado por max_order_usdt 50
+        tk2 = e2.propose_entry("ETHUSDT")
+        self.assertEqual(tk2["stake"], 50)
+        self.assertIn("limitado", tk2["calculo_monto"])
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(config.ConfigError):
+                cfg_base(d, risk_per_trade_pct=0.2)
+
+    def test_active_scenario_from_config_file(self):
+        with open(os.path.join(ROOT, "config.example.json")) as fh:
+            c = json.load(fh)
+        c["active_scenario"] = "b_tendencia_4h"
+        path = os.path.join(self.tmp, "config.json")
+        with open(path, "w") as fh:
+            json.dump(c, fh)
+        cfg = config.load(path)
+        self.assertEqual(cfg["timeframe"], "4h")
+        self.assertEqual(cfg["_scenario"], "b_tendencia_4h")
+        self.assertEqual(cfg["stake_amount"], c["stake_amount"])
+        c["active_scenario"] = "no_existe"
+        with open(path, "w") as fh:
+            json.dump(c, fh)
+        with self.assertRaises(config.ConfigError):
+            config.load(path)
+
+    def test_oco_placed_and_take_profit_synced(self):
+        ex = FakeLiveEx(self.candles)
+        e = self.engine(ex, mode="testnet")
+        tk = e.propose_entry("BTCUSDT")
+        self.assertIn("OCO", tk["ordenes_de_proteccion"])
+        tr = e.execute_ticket(tk["id"], "SI " + tk["id"])["trade"]
+        self.assertEqual(ex.orders[-1][0], "OCO")
+        self.assertEqual(tr["oco_list"], "bsa-%s-oco" % tr["id"])
+        ex.status[tr["tp_order"]] = {"status": "FILLED", "cummulativeQuoteQty": "20.8", "executedQty": str(tr["qty"])}
+        closed = e.sync_stops()
+        self.assertEqual(closed[0]["trade"]["exit_reason"], "take_profit (exchange)")
+        self.assertGreater(closed[0]["trade"]["profit_abs"], 0)
+
+    def test_oco_rejected_falls_back_to_stop(self):
+        ex = FakeLiveEx(self.candles, oco_fails=True)
+        e = self.engine(ex, mode="testnet")
+        tk = e.propose_entry("BTCUSDT")
+        tr = e.execute_ticket(tk["id"], "SI " + tk["id"])["trade"]
+        self.assertEqual(ex.orders[-1][0], "STOP")
+        self.assertIn("OCO rechazada", tr["aviso"])
+        self.assertIsNone(e.ledger.s.get("halted"))
+
+    def test_manual_exit_cancels_oco(self):
+        ex = FakeLiveEx(self.candles)
+        e = self.engine(ex, mode="testnet")
+        tk = e.propose_entry("BTCUSDT")
+        tr = e.execute_ticket(tk["id"], "SI " + tk["id"])["trade"]
+        xt = e.propose_exit(tr["id"])
+        e.execute_ticket(xt["id"], "SI " + xt["id"])
+        self.assertIn(tr["oco_list"], ex.cancelled)
+        self.assertEqual(ex.orders[-1][0], "SELL")
+
+    def test_dry_run_sees_dip_while_away(self):
+        ex = FakeEx(self.candles)
+        e = self.engine(ex)
+        tk = e.propose_entry("BTCUSDT")
+        tr = e.execute_ticket(tk["id"], "SI " + tk["id"])["trade"]
+        p = tr["open_rate"]
+        t0 = self.now
+        later = [{"t": t0 + i * 300000, "o": p, "h": p * 1.001, "l": p * (0.95 if i == 3 else 0.999),
+                  "c": p, "v": 1, "close_t": t0 + (i + 1) * 300000 - 1} for i in range(10)]
+        ex.candles = later
+        self.now = t0 + 11 * 300000
+        ex._price = p  # el precio ya se recuperó: con la versión anterior no se detectaba
+        closed = e.sync_stops()
+        self.assertEqual(closed[0]["trade"]["exit_reason"], "stoploss (simulado)")
+
+    def test_dry_run_take_profit_while_away(self):
+        ex = FakeEx(self.candles)
+        e = self.engine(ex)
+        tk = e.propose_entry("BTCUSDT")
+        tr = e.execute_ticket(tk["id"], "SI " + tk["id"])["trade"]
+        p, t0 = tr["open_rate"], self.now
+        ex.candles = [{"t": t0, "o": p, "h": p * 1.05, "l": p * 0.999, "c": p, "v": 1, "close_t": t0 + 299999}]
+        self.now = t0 + 400000
+        ex._price = p
+        closed = e.sync_stops()
+        self.assertEqual(closed[0]["trade"]["exit_reason"], "take_profit (simulado)")
+        self.assertGreater(closed[0]["trade"]["profit_abs"], 0)
+
+
 class TestSigning(unittest.TestCase):
     def test_binance_doc_vector(self):
         # Ejemplo oficial de la documentación de Binance (HMAC SHA256)

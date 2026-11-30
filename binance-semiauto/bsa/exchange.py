@@ -171,6 +171,24 @@ class Binance:
             "quantity": str(q), "stopPrice": str(stop), "price": str(limit),
             "newClientOrderId": client_id}, signed=True)
 
+    def oco_sell(self, symbol, qty, take_profit, stop_price, list_id, tp_id, sl_id):
+        """OCO de venta: toma de ganancia (LIMIT_MAKER) + stop (STOP_LOSS_LIMIT). Si una se ejecuta,
+        Binance cancela la otra. Queda en el exchange aunque Claude o su equipo estén apagados."""
+        f = self.filters(symbol)
+        q = floor_step(qty, f["step"])
+        tp = floor_step(take_profit, f["tick"])
+        stop = floor_step(stop_price, f["tick"])
+        limit = floor_step(stop_price * 0.995, f["tick"])
+        return self._request("POST", "/api/v3/orderList/oco", {
+            "symbol": symbol, "side": "SELL", "quantity": str(q), "listClientOrderId": list_id,
+            "aboveType": "LIMIT_MAKER", "abovePrice": str(tp), "aboveClientOrderId": tp_id,
+            "belowType": "STOP_LOSS_LIMIT", "belowStopPrice": str(stop), "belowPrice": str(limit),
+            "belowTimeInForce": "GTC", "belowClientOrderId": sl_id}, signed=True)
+
+    def cancel_order_list(self, symbol, list_id):
+        return self._request("DELETE", "/api/v3/orderList",
+                             {"symbol": symbol, "listClientOrderId": list_id}, signed=True)
+
     def cancel(self, symbol, client_id):
         return self._request("DELETE", "/api/v3/order",
                              {"symbol": symbol, "origClientOrderId": client_id}, signed=True)

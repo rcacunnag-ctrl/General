@@ -62,6 +62,8 @@ class Engine:
         return {
             "mode": self.mode,
             "warning": "DINERO REAL" if self.mode == "live" else "sin dinero real",
+            "escenario_activo": self.cfg.get("_scenario") or "config.json",
+            "timeframe": self.cfg["timeframe"],
             "capital_disponible_%s" % self.cfg["quote"]: round(self.capital(), 2),
             "wallet_simulada": L.s["wallet"] if self.mode == "dry_run" else None,
             "kill_switch": L.s.get("halted"),
@@ -116,11 +118,40 @@ class Engine:
         t["expira"] = iso(t["expires"])
         return t
 
+    def take_profit_pct(self):
+        """Primer escalón de minimal_roi: es el objetivo que se coloca en el exchange."""
+        tp = risk.roi_target(self.cfg, 0)
+        return tp if tp and tp > 0 else None
+
+    def suggest_stake(self, capital):
+        """Monto sugerido. Con risk_per_trade_pct: arriesgar ese % del capital si salta el stop."""
+        rp, sl = self.cfg.get("risk_per_trade_pct"), -self.cfg["stoploss"]
+        if not rp:
+            return float(self.cfg["stake_amount"]), "stake_amount fijo de config.json"
+        raw = capital * rp / sl
+        stake = int(min(raw, self.cfg["max_order_usdt"], capital) * 100) / 100
+        how = "capital %.2f x riesgo %.2f%% / stop %.1f%% = %.2f" % (capital, rp * 100, sl * 100, raw)
+        if stake < raw:
+            how += " (limitado a %.2f por max_order_usdt o saldo)" % stake
+        return stake, how
+
+    def _protection_text(self, tp):
+        if self.mode == "dry_run":
+            return "simuladas: stop%s se revisan con las velas en cada sync_stops" % (
+                " y toma de ganancia" if tp else "")
+        if not self.cfg.get("stoploss_on_exchange", True):
+            return "NINGUNA en el exchange (stoploss_on_exchange=false)"
+        if tp and self.cfg.get("take_profit_on_exchange", True):
+            return "OCO en Binance: toma de ganancia (LIMIT_MAKER) + stop (STOP_LOSS_LIMIT)"
+        return "stop (STOP_LOSS_LIMIT) en Binance; la toma de ganancia se le propondrá al conversar"
+
     def propose_entry(self, pair, stake=None, reason=""):
         self.preflight()
-        stake = float(stake or self.cfg["stake_amount"])
         now = self.clock()
-        blockers = risk.entry_blockers(self.ledger, self.cfg, pair, stake, now, self.capital())
+        capital = self.capital()
+        suggested, how = self.suggest_stake(capital)
+        stake = float(stake or suggested)
+        blockers = risk.entry_blockers(self.ledger, self.cfg, pair, stake, now, capital)
         if blockers:
             self.ledger.save()
             raise EngineError("Entrada bloqueada: " + "; ".join(blockers))
@@ -130,10 +161,24 @@ class Engine:
         if stake < f["min_notional"]:
             raise EngineError("Monto %.2f menor al mínimo de Binance %.2f" % (stake, f["min_notional"]))
         price = self.ex.price(pair)
-        stop = price * (1 + self.cfg["stoploss"])
+        sl, fee, slip = self.cfg["stoploss"], self.cfg["fee"], self.cfg.get("slippage", 0)
+        tp = self.take_profit_pct()
+        costs = stake * 2 * (fee + slip)
+        max_loss = stake * -sl + costs
         return self._new_ticket(
             "entry", pair, price, stake=stake, side="BUY", type="MARKET",
-            stop_price=round(stop, 8), max_loss=round(stake * -self.cfg["stoploss"], 2),
+            monto_sugerido=suggested, calculo_monto=how,
+            riesgo_pct_capital=round(100 * max_loss / capital, 2) if capital else None,
+            stop_price=round(price * (1 + sl), 8), stop_pct=round(sl * 100, 2),
+            take_profit_price=round(price * (1 + tp), 8) if tp else None,
+            take_profit_pct=round(tp * 100, 2) if tp else None,
+            roi_tabla_minutos=self.cfg["minimal_roi"],
+            salida_por_senal=self.cfg["strategy"].get("use_exit_signal", True),
+            comision_estimada_usdt=round(costs, 2),
+            max_loss=round(max_loss, 2),
+            ganancia_neta_si_take_profit=round(stake * tp - costs, 2) if tp else None,
+            ordenes_de_proteccion=self._protection_text(tp),
+            escenario=self.cfg.get("_scenario") or "config.json", timeframe=self.cfg["timeframe"],
             strategy_signal=signal, reason=reason,
             aviso=None if signal else "LA ESTRATEGIA NO DA SEÑAL: entrada discrecional.")
 
@@ -215,20 +260,49 @@ class Engine:
             fs = fill_summary(self.ex.market_buy(pair, stake, cid))
             avg, qty = fs["avg"], fs["qty"] - fs["fee_base"]
             stake = fs["quote"]
+        tp = self.take_profit_pct()
         trade = {"id": self.ledger.next_id("TR"), "pair": pair, "status": "open", "open_ts": now,
                  "open_rate": avg, "qty": qty, "stake": stake, "ticket": tk["id"],
-                 "stop_rate": avg * (1 + self.cfg["stoploss"]), "stop_order": None}
+                 "stop_rate": avg * (1 + self.cfg["stoploss"]), "stop_order": None,
+                 "tp_rate": avg * (1 + tp) if tp else None, "tp_order": None, "oco_list": None,
+                 "last_check_ts": now}
         if self.mode != "dry_run" and self.cfg.get("stoploss_on_exchange", True):
-            sid = "bsa-%s-sl" % trade["id"]
-            try:
-                self.ex.stop_loss_limit(pair, qty, trade["stop_rate"], sid)
-                trade["stop_order"] = sid
-            except ExchangeError as e:
-                # Falla cerrado: sin stop en el exchange, se avisa fuerte y se bloquea nuevas entradas.
-                self.ledger.s["halted"] = "No se pudo colocar el stop de %s: %s" % (trade["id"], e)
-                self.ledger.audit("stop_failed", trade=trade["id"], error=str(e))
+            self._protect(trade)
         self.ledger.s["trades"].append(trade)
         return {"ok": True, "trade": trade, "kill_switch": self.ledger.s.get("halted")}
+
+    def _protect(self, trade):
+        """Coloca OCO (toma de ganancia + stop); si Binance la rechaza, al menos el stop."""
+        pair, qty, tid = trade["pair"], trade["qty"], trade["id"]
+        sid = "bsa-%s-sl" % tid
+        if trade["tp_rate"] and self.cfg.get("take_profit_on_exchange", True):
+            try:
+                self.ex.oco_sell(pair, qty, trade["tp_rate"], trade["stop_rate"],
+                                 "bsa-%s-oco" % tid, "bsa-%s-tp" % tid, sid)
+                trade.update(oco_list="bsa-%s-oco" % tid, tp_order="bsa-%s-tp" % tid, stop_order=sid)
+                return
+            except ExchangeError as e:
+                self.ledger.audit("oco_failed", trade=tid, error=str(e))
+                trade["aviso"] = "OCO rechazada (%s): solo se colocó el stop." % e
+        try:
+            self.ex.stop_loss_limit(pair, qty, trade["stop_rate"], sid)
+            trade["stop_order"] = sid
+        except ExchangeError as e:
+            # Falla cerrado: sin stop en el exchange, se avisa fuerte y se bloquea nuevas entradas.
+            self.ledger.s["halted"] = "No se pudo colocar el stop de %s: %s" % (tid, e)
+            self.ledger.audit("stop_failed", trade=tid, error=str(e))
+
+    def _filled_leg(self, t, now):
+        """Si el stop o la toma de ganancia ya se ejecutaron en Binance, cierra la operación."""
+        fee = self.cfg["fee"]
+        for key, reason in (("stop_order", "stoploss (exchange)"), ("tp_order", "take_profit (exchange)")):
+            if not t.get(key):
+                continue
+            o = self.ex.order(t["pair"], t[key])
+            if o.get("status") == "FILLED":
+                q = float(o["cummulativeQuoteQty"])
+                return self._close(t, q / float(o["executedQty"]), q * (1 - fee), now, reason)
+        return None
 
     def _exit(self, tk, price, now):
         t = self.ledger.trade(tk["trade_id"])
@@ -240,16 +314,17 @@ class Engine:
             proceeds = t["qty"] * avg * (1 - fee)
             self.ledger.s["wallet"][self.cfg["quote"]] += proceeds
         else:
-            if t.get("stop_order"):
+            if t.get("stop_order") or t.get("oco_list"):
                 try:
-                    self.ex.cancel(t["pair"], t["stop_order"])
+                    if t.get("oco_list"):
+                        self.ex.cancel_order_list(t["pair"], t["oco_list"])
+                    else:
+                        self.ex.cancel(t["pair"], t["stop_order"])
                 except ExchangeError as e:
-                    # Puede que el stop ya se haya ejecutado: no vender dos veces.
-                    o = self.ex.order(t["pair"], t["stop_order"])
-                    if o.get("status") == "FILLED":
-                        return self._close(t, float(o["cummulativeQuoteQty"]) / float(o["executedQty"]),
-                                           float(o["cummulativeQuoteQty"]) * (1 - fee), now,
-                                           "stoploss (exchange)")
+                    # Puede que el stop o la toma de ganancia ya se ejecutaron: no vender dos veces.
+                    done = self._filled_leg(t, now)
+                    if done:
+                        return done
                     raise e
             fs = fill_summary(self.ex.market_sell(t["pair"], t["qty"], "bsa-%s" % tk["id"]))
             avg, proceeds = fs["avg"], fs["quote"] * (1 - fee)
@@ -262,29 +337,56 @@ class Engine:
         return {"ok": True, "trade": t}
 
     def sync_stops(self):
-        """Detecta stops ejecutados en el exchange mientras usted no estaba."""
+        """Detecta stops / tomas de ganancia ejecutados mientras usted no estaba."""
+        now, changed = self.clock(), []
         if self.mode == "dry_run":
-            now, changed = self.clock(), []
             for t in self.ledger.open_trades():
-                p = self.ex.price(t["pair"])
-                if p <= t["stop_rate"]:
-                    proceeds = t["qty"] * t["stop_rate"] * (1 - self.cfg["fee"])
+                hit = self._simulate_exits(t, now)
+                if hit:
+                    rate, reason = hit
+                    proceeds = t["qty"] * rate * (1 - self.cfg["fee"])
                     self.ledger.s["wallet"][self.cfg["quote"]] += proceeds
-                    changed.append(self._close(t, t["stop_rate"], proceeds, now, "stoploss (simulado)"))
+                    changed.append(self._close(t, rate, proceeds, now, reason))
+                else:
+                    t["last_check_ts"] = now
             self.ledger.save()
             return changed
         self.preflight()
-        changed = []
         for t in self.ledger.open_trades():
-            if not t.get("stop_order"):
-                continue
-            o = self.ex.order(t["pair"], t["stop_order"])
-            if o.get("status") == "FILLED":
-                q = float(o["cummulativeQuoteQty"])
-                changed.append(self._close(t, q / float(o["executedQty"]), q * (1 - self.cfg["fee"]),
-                                           self.clock(), "stoploss (exchange)"))
+            done = self._filled_leg(t, self.clock())
+            if done:
+                changed.append(done)
         self.ledger.save()
         return changed
+
+    SIM_INTERVAL, SIM_MS, SIM_MAX_REQ = "5m", 5 * 60000, 30
+
+    def _simulate_exits(self, t, now):
+        """dry_run: recorre las velas de 5m desde la última revisión (stop primero, como el
+        backtest) y luego el precio actual. Así no se pierde una caída o un pico ocurrido en su
+        ausencia."""
+        stop, tp = t["stop_rate"], t.get("tp_rate")
+        start = t.get("last_check_ts") or t["open_ts"]
+        for _ in range(self.SIM_MAX_REQ):
+            try:
+                batch = self.ex.klines(t["pair"], self.SIM_INTERVAL, limit=1000, start_ms=start)
+            except ExchangeError:
+                break
+            batch = [c for c in batch if c["t"] >= start and c["close_t"] < now]
+            for c in batch:
+                if c["l"] <= stop:
+                    return min(stop, c["o"]), "stoploss (simulado)"
+                if tp and c["h"] >= tp:
+                    return tp, "take_profit (simulado)"
+            if len(batch) < 1000:
+                break
+            start = batch[-1]["t"] + self.SIM_MS
+        p = self.ex.price(t["pair"])
+        if p <= stop:
+            return stop, "stoploss (simulado)"
+        if tp and p >= tp:
+            return tp, "take_profit (simulado)"
+        return None
 
     def halt(self, reason):
         self.ledger.s["halted"] = reason or "manual"

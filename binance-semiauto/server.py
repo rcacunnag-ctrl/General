@@ -61,7 +61,7 @@ def run_backtest(ex, cfg, pair, days, now, scenario=None):
     start = now - days * 86400000
     rep = backtest.run(c, cfg, start_ms=start)
     out = dict(backtest.public(rep), pair=pair, dias=days, timeframe=cfg["timeframe"],
-               escenario=scenario or "config.json")
+               escenario=scenario or cfg.get("_scenario") or "config.json")
     out["validacion_fuera_de_muestra"] = backtest.walk_forward(c, cfg, start + (now - start) // 2)
     if rep["operaciones"] >= 20:
         out["montecarlo_proximo_anio"] = backtest.montecarlo(

@@ -21,6 +21,13 @@ def load(path=None):
     with open(path, encoding="utf-8") as fh:
         cfg = json.load(fh)
     validate(cfg)
+    if cfg.get("active_scenario"):
+        from . import scenarios  # import local: scenarios depende de config
+        try:
+            cfg = scenarios.apply(cfg, cfg["active_scenario"])
+        except ValueError as e:
+            raise ConfigError(str(e))
+        cfg["_scenario"] = cfg["active_scenario"]
     cfg["_path"] = path
     cfg["_state_dir"] = os.environ.get("BSA_STATE_DIR") or DEFAULT_STATE_DIR
     return cfg
@@ -54,3 +61,8 @@ def validate(cfg):
     need(p.get("max_orders_per_day", 0) >= 1, "protections.max_orders_per_day es obligatorio")
     need(cfg.get("ticket_ttl_seconds", 0) > 0, "ticket_ttl_seconds es obligatorio")
     need(0 < cfg.get("max_price_drift_pct", 0) < 0.05, "max_price_drift_pct entre 0 y 0.05")
+    rp = cfg.get("risk_per_trade_pct")
+    need(rp is None or (isinstance(rp, (int, float)) and 0 < rp <= 0.05),
+         "risk_per_trade_pct debe estar entre 0 y 0.05 (ej. 0.01 = arriesgar 1% del capital por operación)")
+    need(cfg.get("active_scenario") is None or isinstance(cfg["active_scenario"], str),
+         "active_scenario debe ser el nombre de un archivo de scenarios/ (sin .json)")
