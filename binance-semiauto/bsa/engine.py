@@ -8,7 +8,7 @@ Flujo de una orden:
 import re
 
 from . import risk, strategy
-from .exchange import Binance, ExchangeError, fill_summary
+from .exchange import Binance, ExchangeError, NetworkError, fill_summary
 from .ledger import Ledger, iso, now_ms
 
 
@@ -27,13 +27,20 @@ class Engine:
         self.clock = clock
         self.ledger = Ledger(cfg["_state_dir"], self.mode, cfg.get("dry_run_wallet", 0))
         self._checked = False
+        self._synced = False
 
     # ---------------- seguridad ----------------
+    def _sync(self):
+        # Evita "Timestamp for this request" si el reloj de Windows está desfasado.
+        if not self._synced and self.mode in ("testnet", "live"):
+            self.ex.sync_time()
+            self._synced = True
+
     def preflight(self):
         if self._checked:
             return
         if self.mode in ("testnet", "live"):
-            self.ex.sync_time()
+            self._sync()
             if self.mode == "live":
                 self.ex.check_key_restrictions()
         self._checked = True
@@ -51,6 +58,7 @@ class Engine:
         q = self.cfg["quote"]
         if self.mode == "dry_run":
             return self.ledger.s["wallet"].get(q, 0.0)
+        self._sync()
         return self.ex.free(q)
 
     # ---------------- herramientas de lectura ----------------
@@ -193,6 +201,15 @@ class Engine:
         L.save()
         try:
             result = self._enter(t, price, now) if t["kind"] == "entry" else self._exit(t, price, now)
+        except NetworkError as e:
+            # Sin respuesta: la orden pudo ejecutarse. Falla cerrado y pide verificar a mano.
+            t["state"] = "unknown"
+            L.s["halted"] = "Orden bsa-%s sin respuesta de Binance: verifíquela en Binance" % tid
+            L.audit("order_unknown", id=tid, error=str(e))
+            L.save()
+            raise EngineError("Sin respuesta de Binance al enviar la orden bsa-%s: %s. Puede haberse "
+                              "ejecutado. Kill switch activado: revise sus órdenes en Binance antes "
+                              "de reanudar. No se reintenta." % (tid, e))
         except ExchangeError as e:
             t["state"] = "failed"
             L.audit("order_failed", id=tid, error=str(e))
