@@ -255,7 +255,7 @@ class E2EBase(unittest.TestCase):
 class TestProtocol(E2EBase):
     def test_handshake_and_tools(self):
         tools = {t["name"]: t for t in self.c.rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"status", "analyze", "backtest", "sync_stops", "propose_entry",
+        self.assertEqual(set(tools), {"status", "analyze", "backtest", "scenarios", "sync_stops", "propose_entry",
                                       "propose_exit", "execute_ticket", "cancel_ticket", "halt", "resume"})
         self.assertTrue(tools["execute_ticket"]["annotations"]["destructiveHint"])
         self.assertTrue(tools["status"]["annotations"]["readOnlyHint"])
@@ -280,7 +280,7 @@ class TestDryRunE2E(E2EBase):
         # La vela en curso (abierta) no se usa
         self.assertLess(time.strptime(an[0]["vela_cerrada"], "%Y-%m-%d %H:%M:%S UTC"), time.gmtime())
 
-        bt = self.ok("backtest", pair="BTCUSDT", days=10)
+        bt = self.ok("backtest", pair="BTCUSDT", days=30)
         self.assertIn("comprar_y_mantener_pct", bt)
         _, err = self.c.tool("backtest", pair="DOGEUSDT")
         self.assertIn("whitelist", err)

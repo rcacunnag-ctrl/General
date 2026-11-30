@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Servidor MCP (stdio, JSON-RPC 2.0) sin dependencias externas.
 
-Herramientas de LECTURA: status, analyze, backtest, sync_stops
+Herramientas de LECTURA: status, analyze, backtest, scenarios, sync_stops
 Herramientas que PREPARAN: propose_entry, propose_exit, cancel_ticket, halt
 Herramientas que MUEVEN DINERO: execute_ticket  (configure su cliente para pedir aprobación SIEMPRE)
 """
@@ -12,7 +12,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from bsa import backtest, config  # noqa: E402
+from bsa import backtest, config, scenarios, strategy  # noqa: E402
 from bsa.engine import Engine, EngineError  # noqa: E402
 from bsa.exchange import ExchangeError  # noqa: E402
 from bsa.ledger import now_ms  # noqa: E402
@@ -28,8 +28,12 @@ TOOLS = [
      S(), {"readOnlyHint": True}),
     ("analyze", "Corre la estrategia sobre las velas CERRADAS de un par (o de toda la whitelist) y dice si hay señal de entrada/salida y qué bloqueos de riesgo aplican. Solo lectura.",
      S(pair=STR), {"readOnlyHint": True}),
-    ("backtest", "Backtest de la estrategia sobre N días de historia de Binance para un par. Solo lectura.",
-     dict(S(pair=STR, days=NUM), required=["pair"]), {"readOnlyHint": True}),
+    ("backtest", "Backtest de la estrategia sobre N días de historia de Binance para un par (por defecto 730). "
+     "Opcional: scenario (ver herramienta scenarios). Incluye validación fuera de muestra (mitad final) y "
+     "rango Monte Carlo para el próximo año. Solo lectura.",
+     dict(S(pair=STR, days=NUM, scenario=STR), required=["pair"]), {"readOnlyHint": True}),
+    ("scenarios", "Lista los escenarios de estrategia guardados y su validación histórica. Solo lectura.",
+     S(), {"readOnlyHint": True}),
     ("sync_stops", "Revisa si algún stop-loss se ejecutó en Binance y actualiza el registro.",
      S(), {"readOnlyHint": False}),
     ("propose_entry", "Prepara un ticket de COMPRA (no ejecuta nada). Muestre el ticket completo al usuario y pídale que escriba 'SI <ticket>'.",
@@ -50,6 +54,21 @@ TOOLS = [
 _engine = None
 
 
+def run_backtest(ex, cfg, pair, days, now, scenario=None):
+    tf_ms = config.TIMEFRAMES[cfg["timeframe"]] * 60000
+    warm_days = -(-strategy.min_candles(cfg["strategy"]) * tf_ms // 86400000)
+    c = backtest.download(ex, pair, cfg["timeframe"], days + warm_days, now)
+    start = now - days * 86400000
+    rep = backtest.run(c, cfg, start_ms=start)
+    out = dict(backtest.public(rep), pair=pair, dias=days, timeframe=cfg["timeframe"],
+               escenario=scenario or cfg.get("_scenario") or "config.json")
+    out["validacion_fuera_de_muestra"] = backtest.walk_forward(c, cfg, start + (now - start) // 2)
+    if rep["operaciones"] >= 20:
+        out["montecarlo_proximo_anio"] = backtest.montecarlo(
+            rep["_trades"], float(cfg["stake_amount"]), max(1, int(rep["operaciones_por_anio"])))
+    return out
+
+
 def engine():
     global _engine
     if _engine is None:
@@ -64,13 +83,21 @@ def call(name, a):
     if name == "analyze":
         return e.analyze(a.get("pair"))
     if name == "backtest":
-        days = int(a.get("days") or 90)
-        if not 1 <= days <= 730:
-            raise EngineError("days entre 1 y 730")
+        days = int(a.get("days") or 730)
+        if not 30 <= days <= 1825:
+            raise EngineError("days entre 30 y 1825")
         if a["pair"] not in e.cfg["pair_whitelist"]:
             raise EngineError("Par fuera de la whitelist")
-        c = backtest.download(e.ex, a["pair"], e.cfg["timeframe"], days, now_ms())
-        return dict(backtest.run(c, e.cfg), pair=a["pair"], dias=days, timeframe=e.cfg["timeframe"])
+        cfg = e.cfg
+        if a.get("scenario"):
+            try:
+                cfg = scenarios.apply(e.cfg, a["scenario"])
+            except (ValueError, config.ConfigError) as err:
+                raise EngineError(str(err))
+        return run_backtest(e.ex, cfg, a["pair"], days, now_ms(), a.get("scenario"))
+    if name == "scenarios":
+        return {"escenarios": scenarios.summary(),
+                "nota": "Resultados históricos, no garantía. Use backtest con scenario=<nombre> para revisarlos."}
     if name == "sync_stops":
         return e.sync_stops()
     if name == "propose_entry":

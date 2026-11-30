@@ -3,10 +3,12 @@
   "live_confirmed": false,
   "quote": "USDT",
   "pair_whitelist": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  "active_scenario": null,
   "timeframe": "1h",
   "startup_candles": 200,
 
   "stake_amount": 20,
+  "risk_per_trade_pct": null,
   "max_order_usdt": 50,
   "max_open_trades": 2,
   "dry_run_wallet": 1000,
@@ -15,6 +17,7 @@
 
   "stoploss": -0.03,
   "stoploss_on_exchange": true,
+  "take_profit_on_exchange": true,
   "minimal_roi": {"0": 0.04, "240": 0.02, "720": 0.0},
 
   "strategy": {

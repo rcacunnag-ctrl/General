@@ -35,7 +35,7 @@ Usted ──"SI T0007"──► Claude (skill binance-semiauto)
 | Entorno de pruebas | `mode: "testnet"` (testnet.binance.vision, dinero ficticio, órdenes reales) |
 | `live` consciente | `mode: "live"` exige además `"live_confirmed": true` |
 | `stoploss` obligatorio | Sin stoploss negativo la configuración no carga |
-| `stoploss_on_exchange` | Tras cada compra se coloca un STOP_LOSS_LIMIT en Binance: protege aunque su PC esté apagado |
+| `stoploss_on_exchange` | Tras cada compra se coloca en Binance una OCO (toma de ganancia LIMIT_MAKER + STOP_LOSS_LIMIT); si Binance rechaza la OCO, al menos el stop. Protege aunque su PC esté apagado |
 | `minimal_roi` | Tabla de toma de ganancia por minutos abiertos |
 | `pair_whitelist` | Solo opera pares listados |
 | `max_open_trades`, `stake_amount` | Posiciones y monto por operación limitados |
@@ -72,7 +72,7 @@ también activa el kill switch.
 
 ### 1. Preparar
 ```bash
-git clone -b claude/upbeat-dirac-q06ddl https://github.com/rcacunnag-ctrl/General.git
+git clone https://github.com/rcacunnag-ctrl/General.git
 ```
 ```bash
 cd General/binance-semiauto
@@ -132,6 +132,7 @@ Cuando Claude Desktop pida permiso para `execute_ticket` o `resume`, elija **Per
 - "¿Cómo está mi cuenta?" → `status` + `sync_stops`
 - "Analiza BTC y ETH" → `analyze`
 - "Haz un backtest de SOL a 180 días" → `backtest`
+- "¿Qué escenarios hay?" → `scenarios`; "Backtest de BTC con el escenario b_tendencia_4h" → `backtest` con `scenario`
 - "Compra 20 USDT de BTC" → ticket → usted escribe `SI T0003` → se ejecuta
 - "Cierra la operación de BTC" → ticket de venta → `SI T0004`
 - "Para todo" → `halt`; para reanudar usted escribe `REANUDAR`
@@ -141,7 +142,7 @@ Cuando Claude Desktop pida permiso para `execute_ticket` o `resume`, elija **Per
 | Fase | Duración | Criterio para avanzar |
 |---|---|---|
 | `dry_run` | 1–2 semanas | Entiende cada ticket; el registro cuadra |
-| `testnet` | 2 semanas | Órdenes y stops se colocan sin errores; `sync_stops` detecta los stops ejecutados |
+| `testnet` | 2 semanas | Órdenes y OCO (stop + toma de ganancia) se colocan sin errores; `sync_stops` detecta lo ejecutado |
 | `live` pequeño | 1 mes | `stake_amount` 10–20 USDT, `max_daily_loss_usdt` bajo, solo con saldo que puede perder |
 
 Para `live`:
@@ -154,6 +155,34 @@ Para `live`:
 Los parámetros están en `config.json > strategy`. La lógica está en `bsa/strategy.py::populate` (equivalente a
 `populate_indicators` / `populate_entry_trend` / `populate_exit_trend` de Freqtrade). Después de cualquier cambio:
 backtest → dry_run → testnet. Desconfíe de resultados de backtest demasiado buenos (sobreajuste).
+
+## Qué aprueba en cada ticket
+Cada ticket de compra muestra: par, monto (y cómo se calculó), precio de referencia, stop-loss, toma de
+ganancia, comisiones estimadas, pérdida máxima (en USDT y % del capital), ganancia neta si toca el
+objetivo, qué órdenes de protección quedan en Binance, escenario y temporalidad. Nada se ejecuta sin
+`SI <ticket>`. Opciones de `config.json`:
+- `active_scenario`: nombre de un archivo de `scenarios/` (sin `.json`) para operar con esos parámetros.
+  `null` = usar los de `config.json`. Nunca cambia modo, montos ni límites.
+- `risk_per_trade_pct`: por ejemplo `0.01` = el monto sugerido es el que pierde 1 % del capital si salta el
+  stop (tope `max_order_usdt`). `null` = `stake_amount` fijo.
+- `take_profit_on_exchange`: `true` = la toma de ganancia (primer escalón de `minimal_roi`) va en la OCO.
+  Los escalones posteriores del ROI se le proponen al conversar.
+- En `dry_run`, `sync_stops` recorre las velas de 5 minutos desde la última revisión, así detecta un stop o
+  una toma de ganancia ocurridos mientras usted no estaba.
+
+## Backtest y escenarios
+`backtest` usa por defecto 730 días e informa, además de lo básico:
+- drawdown sobre la curva marcada a mercado (incluye pérdida flotante), en USDT, % del stake y % del capital;
+- protections simuladas como en vivo (cooldown, StoplossGuard, MaxDrawdown, pérdida diaria, órdenes por día);
+- salidas `roi_sin_ganancia` separadas (el ROI 0 % cierra con pérdida por comisiones);
+- expectativa por operación, racha perdedora, costos y tiempo en mercado;
+- `validacion_fuera_de_muestra`: mismos parámetros en la primera y la segunda mitad del periodo;
+- `montecarlo_proximo_anio`: rango P5–P95 del resultado de un año remuestreando las operaciones.
+
+`scenarios/*.json` guarda configuraciones de estrategia alternativas con su validación histórica
+(2023–2026, 5 pares). Un escenario solo cambia el backtest; para operarlo copie sus valores a `config.json`
+y vuelva a pasar por dry_run. Filtros nuevos y opcionales en `strategy`: `trend_ema` (solo entra sobre esa
+EMA) y `use_exit_signal` (false = solo salen stop y ROI).
 
 ## Solución de problemas
 
@@ -171,7 +200,8 @@ backtest → dry_run → testnet. Desconfíe de resultados de backtest demasiado
 | "Ticket expiró" o "el precio se movió" | Pasaron más de 120 s o el precio varió más de 0,5 % | Pida un ticket nuevo |
 
 ## Limitaciones conocidas
-- Una sola estrategia y temporalidad; un par por backtest.
+- Una sola estrategia y temporalidad; un par por backtest. El límite `max_open_trades` entre pares no se
+  simula (cada par se prueba por separado).
 - El backtest asume que el stop se llena al precio de stop (o al *open* si hay gap); en caídas violentas el
   STOP_LOSS_LIMIT real puede no llenarse si el precio atraviesa el límite (margen de 0,5 %).
 - No hay alertas push: el sistema solo actúa mientras usted conversa con Claude. Las posiciones abiertas
