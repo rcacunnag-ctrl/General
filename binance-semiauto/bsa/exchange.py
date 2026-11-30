@@ -27,6 +27,10 @@ class ExchangeError(RuntimeError):
     pass
 
 
+class NetworkError(ExchangeError):
+    """No hubo respuesta de Binance: no se sabe si la orden llegó."""
+
+
 def sign(secret, query):
     return hmac.new(secret.encode(), query.encode(), hashlib.sha256).hexdigest()
 
@@ -62,6 +66,9 @@ class Binance:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors="replace")
+        except (urllib.error.URLError, OSError) as e:  # sin red, DNS, proxy, timeout
+            raise NetworkError("No se pudo conectar con Binance (%s): %s. Revise internet, VPN o "
+                                "firewall." % (url.split("?")[0], getattr(e, "reason", e)))
 
     def _request(self, method, path, params=None, signed=False):
         params = dict(params or {})
