@@ -46,8 +46,12 @@ Para ejecutar escriba exactamente:  SI T0007
    resultado (precio medio, cantidad, stop colocado).
 5. Salidas: en cada `analyze`, si una operación abierta muestra `salida_sugerida_por`
    (stoploss, roi o exit_signal), propóngale cerrarla con `propose_exit`, mismo formato.
-6. Antes de operar un par por primera vez, ofrezca `backtest` (90 días) y explique el
-   resultado comparándolo con "comprar y mantener", sin prometer rentabilidad.
+6. Antes de operar un par por primera vez, ofrezca `backtest` (730 días por defecto) y explique
+   el resultado comparándolo con "comprar y mantener", sin prometer rentabilidad. Destaque
+   `validacion_fuera_de_muestra.robusto` y el rango de `montecarlo_proximo_anio` (P5 a P95),
+   no solo la mediana. Con `scenarios` puede comparar configuraciones alternativas
+   (`backtest` con `scenario`); un escenario no cambia lo que se opera hasta que el usuario
+   copie sus valores a config.json.
 
 ## Qué NO hace este sistema
 No opera solo, no retira fondos, no usa margen ni futuros, no opera pares fuera de la

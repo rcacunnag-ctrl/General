@@ -95,6 +95,7 @@ o cópiela en `~/.claude/skills/` para Claude Code.
 - "¿Cómo está mi cuenta?" → `status`
 - "Analiza BTC y ETH" → `analyze`
 - "Haz un backtest de SOL a 180 días" → `backtest`
+- "¿Qué escenarios hay?" → `scenarios`; "Backtest de BTC con el escenario b_tendencia_4h" → `backtest` con `scenario`
 - "Compra 20 USDT de BTC" → ticket → usted escribe `SI T0003` → se ejecuta
 - "Para todo" → `halt`
 
@@ -117,8 +118,23 @@ Los parámetros están en `config.json > strategy`. La lógica está en `bsa/str
 `populate_indicators` / `populate_entry_trend` / `populate_exit_trend` de Freqtrade). Después de cualquier cambio:
 backtest → dry_run → testnet. Desconfíe de resultados de backtest demasiado buenos (sobreajuste).
 
+## Backtest y escenarios
+`backtest` usa por defecto 730 días e informa, además de lo básico:
+- drawdown sobre la curva marcada a mercado (incluye pérdida flotante), en USDT, % del stake y % del capital;
+- protections simuladas como en vivo (cooldown, StoplossGuard, MaxDrawdown, pérdida diaria, órdenes por día);
+- salidas `roi_sin_ganancia` separadas (el ROI 0 % cierra con pérdida por comisiones);
+- expectativa por operación, racha perdedora, costos y tiempo en mercado;
+- `validacion_fuera_de_muestra`: mismos parámetros en la primera y la segunda mitad del periodo;
+- `montecarlo_proximo_anio`: rango P5–P95 del resultado de un año remuestreando las operaciones.
+
+`scenarios/*.json` guarda configuraciones de estrategia alternativas con su validación histórica
+(2023–2026, 5 pares). Un escenario solo cambia el backtest; para operarlo copie sus valores a `config.json`
+y vuelva a pasar por dry_run. Filtros nuevos y opcionales en `strategy`: `trend_ema` (solo entra sobre esa
+EMA) y `use_exit_signal` (false = solo salen stop y ROI).
+
 ## Limitaciones conocidas
-- Una sola estrategia y temporalidad; un par por backtest.
+- Una sola estrategia y temporalidad; un par por backtest. El límite `max_open_trades` entre pares no se
+  simula (cada par se prueba por separado).
 - El backtest asume que el stop se llena al precio de stop (o al *open* si hay gap); en caídas violentas el
   STOP_LOSS_LIMIT real puede no llenarse si el precio atraviesa el límite (margen de 0,5 %).
 - No hay alertas push: el sistema solo actúa mientras usted conversa con Claude. Las posiciones abiertas

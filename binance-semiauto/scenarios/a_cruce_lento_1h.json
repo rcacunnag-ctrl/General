@@ -1,0 +1,50 @@
+{
+  "descripcion": "Cruce EMA 50/200 en 1h, sin salida por señal: sale solo por stop -5% o ROI +8%. Gana ~50% de las veces; ganancia media 7.7% vs pérdida media 5.2% del stake.",
+  "timeframe": "1h",
+  "stoploss": -0.05,
+  "minimal_roi": {
+    "0": 0.08
+  },
+  "strategy": {
+    "rsi_period": 14,
+    "rsi_entry_min": 40,
+    "rsi_entry_max": 80,
+    "rsi_exit": 80,
+    "volume_ma": 20,
+    "use_exit_signal": false,
+    "ema_fast": 50,
+    "ema_slow": 200,
+    "trend_ema": 0
+  },
+  "validacion": {
+    "metodo": "Backtest 2023-01-01 a 2026-11-30, BTC/ETH/SOL/BNB/XRP, comision 0.1% + slippage 0.05%, protections de config.example.json. pnl en % del stake por par.",
+    "dentro_muestra_2023_2024": {
+      "operaciones": 83,
+      "pnl_anual_pct": 9.7,
+      "profit_factor": 1.44,
+      "pares_positivos": 4
+    },
+    "fuera_muestra_2025_2026": {
+      "operaciones": 89,
+      "pnl_anual_pct": 12.3,
+      "profit_factor": 1.51,
+      "pares_positivos": 4
+    },
+    "completo": {
+      "operaciones": 172,
+      "operaciones_por_par_anio": 8.8,
+      "win_rate_pct": 50.0,
+      "pnl_anual_pct": 11.0,
+      "profit_factor": 1.48,
+      "peor_drawdown_pct_stake": 40.1
+    },
+    "stress_2022_h2": "negativo en 4 de 5 pares (mercado bajista)",
+    "montecarlo_1_anio_5_pares_pct_stake": {
+      "p5": -10.0,
+      "p50": 54.8,
+      "p95": 132.6,
+      "prob_perdida_pct": 9.1
+    },
+    "sensibilidad": "positivo con stop -3% a -8% y ROI 5% a 12%; con EMA 50/150 cae a -0.4% anual: sensible a las EMAs"
+  }
+}

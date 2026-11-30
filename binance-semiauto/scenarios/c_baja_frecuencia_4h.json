@@ -1,0 +1,49 @@
+{
+  "descripcion": "Cruce EMA 50/200 en 4h, sin salida por señal: stop -5% o ROI +30%. Muy pocas operaciones (~2 por par al año): resultado poco confiable estadísticamente.",
+  "timeframe": "4h",
+  "stoploss": -0.05,
+  "minimal_roi": {
+    "0": 0.3
+  },
+  "strategy": {
+    "rsi_period": 14,
+    "rsi_entry_min": 40,
+    "rsi_entry_max": 80,
+    "rsi_exit": 80,
+    "volume_ma": 20,
+    "use_exit_signal": false,
+    "ema_fast": 50,
+    "ema_slow": 200,
+    "trend_ema": 0
+  },
+  "validacion": {
+    "metodo": "Backtest 2023-01-01 a 2026-11-30, BTC/ETH/SOL/BNB/XRP, comision 0.1% + slippage 0.05%, protections de config.example.json. pnl en % del stake por par.",
+    "dentro_muestra_2023_2024": {
+      "operaciones": 22,
+      "pnl_anual_pct": 9.4,
+      "profit_factor": 2.12,
+      "pares_positivos": 4
+    },
+    "fuera_muestra_2025_2026": {
+      "operaciones": 22,
+      "pnl_anual_pct": 13.5,
+      "profit_factor": 2.64,
+      "pares_positivos": 5
+    },
+    "completo": {
+      "operaciones": 44,
+      "operaciones_por_par_anio": 2.2,
+      "win_rate_pct": 29.5,
+      "pnl_anual_pct": 11.4,
+      "profit_factor": 2.38,
+      "peor_drawdown_pct_stake": 41.6
+    },
+    "montecarlo_1_anio_5_pares_pct_stake": {
+      "p5": -22.7,
+      "p50": 47.1,
+      "p95": 151.9,
+      "prob_perdida_pct": 11.3
+    },
+    "advertencia": "44 operaciones en 4 años y 5 pares: no es estadísticamente significativo"
+  }
+}

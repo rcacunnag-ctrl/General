@@ -134,6 +134,81 @@ class TestBacktest(unittest.TestCase):
                 self.assertGreaterEqual(t["pct"], -worst - 3)  # gap a la apertura permitido
 
 
+class TestBacktestV2(unittest.TestCase):
+    def test_mtm_drawdown_not_below_closed(self):
+        cfg = cfg_base(tempfile.mkdtemp())
+        rep = backtest.run(make_candles(1500, seed=3), cfg)
+        eq = peak = dd = 0.0
+        for t in rep["_trades"]:
+            eq += t["pnl"]
+            peak = max(peak, eq)
+            dd = max(dd, peak - eq)
+        self.assertGreaterEqual(rep["max_drawdown_usdt"], round(dd, 2))
+        self.assertIn("max_drawdown_pct_capital", rep)
+        self.assertNotIn("_trades", backtest.public(rep))
+
+    def test_roi_breakeven_is_labeled(self):
+        cfg = cfg_base(tempfile.mkdtemp())
+        rep = backtest.run(make_candles(3000, seed=4), cfg)
+        for t in rep["_trades"]:
+            if t["reason"] == "roi":
+                self.assertGreater(t["pnl"], 0)
+
+    def test_protections_reduce_trades(self):
+        tmp = tempfile.mkdtemp()
+        c = make_candles(3000, seed=2)
+        loose = backtest.run(c, cfg_base(tmp), protections=False)
+        strict = cfg_base(tmp, dry_run_wallet=20)
+        strict["protections"] = dict(strict["protections"], max_orders_per_day=2,
+                                     max_daily_loss_usdt=0.1)
+        tight = backtest.run(c, strict)
+        self.assertLessEqual(tight["operaciones"], loose["operaciones"])
+
+    def test_window_and_walk_forward(self):
+        cfg = cfg_base(tempfile.mkdtemp())
+        c = make_candles(3000, seed=6)
+        split = c[1800]["t"]
+        a = backtest.run(c, cfg, end_ms=split)
+        b = backtest.run(c, cfg, start_ms=split)
+        self.assertTrue(all(t["open_t"] < split for t in a["_trades"]))
+        self.assertTrue(all(t["open_t"] >= split for t in b["_trades"]))
+        wf = backtest.walk_forward(c, cfg, split)
+        self.assertIn("robusto", wf)
+
+    def test_montecarlo_percentiles_ordered(self):
+        trades = [{"pnl": x} for x in (1, -0.5, 0.8, -0.6, 0.2, -0.1)]
+        mc = backtest.montecarlo(trades, 20, 50, sims=300)
+        p = mc["pnl_pct_stake"]
+        self.assertTrue(p["p5"] <= p["p50"] <= p["p95"])
+        self.assertTrue(0 <= mc["prob_perdida_pct"] <= 100)
+
+    def test_trend_filter_only_removes_entries(self):
+        base = cfg_base(tempfile.mkdtemp())["strategy"]
+        c = make_candles(1500, seed=8)
+        plain = strategy.populate(c, base)
+        filt = strategy.populate(c, dict(base, trend_ema=100))
+        for a, b in zip(plain, filt):
+            if b["enter"]:
+                self.assertTrue(a["enter"])
+                self.assertGreater(b["c"], b["trend"])
+
+    def test_no_exit_signal_flag(self):
+        base = cfg_base(tempfile.mkdtemp())["strategy"]
+        rows = strategy.populate(make_candles(800), dict(base, use_exit_signal=False))
+        self.assertFalse(any(r["exit"] for r in rows))
+
+
+class TestScenarios(unittest.TestCase):
+    def test_all_scenarios_apply_and_validate(self):
+        from bsa import scenarios
+        cfg = cfg_base(tempfile.mkdtemp())
+        for n in scenarios.names():
+            out = scenarios.apply(cfg, n)
+            self.assertIn(out["timeframe"], config.TIMEFRAMES)
+            self.assertEqual(cfg["mode"], out["mode"])  # nunca cambia el modo ni los límites
+            self.assertEqual(cfg["max_order_usdt"], out["max_order_usdt"])
+
+
 class EngineCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -250,6 +325,18 @@ class TestMCP(EngineCase):
                            "params": {"name": "status", "arguments": {}}})
         self.assertEqual(json.loads(r["result"]["content"][0]["text"])["mode"], "dry_run")
         server._engine = None
+
+    def test_backtest_tool_with_scenario(self):
+        from bsa import scenarios
+        c = make_candles(2500, seed=3)
+        ex = FakeEx(c)
+        out = server.run_backtest(ex, self.cfg, "BTCUSDT", 60, c[-1]["close_t"] + 1)
+        self.assertIn("validacion_fuera_de_muestra", out)
+        self.assertNotIn("_trades", out)
+        json.dumps(out)
+        cfg = scenarios.apply(self.cfg, "a_cruce_lento_1h")
+        out = server.run_backtest(ex, cfg, "BTCUSDT", 60, c[-1]["close_t"] + 1, "a_cruce_lento_1h")
+        self.assertEqual(out["escenario"], "a_cruce_lento_1h")
 
 
 if __name__ == "__main__":
