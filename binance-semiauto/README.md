@@ -119,8 +119,8 @@ claude mcp add binance -e BSA_CONFIG=$PWD/config.json -e BINANCE_API_KEY=... -e 
 ```
 
 ### 5. Cargar el skill
-Comprima la carpeta `skill/binance-semiauto` en un ZIP (PowerShell:
-`Compress-Archive -Path skill\binance-semiauto -DestinationPath binance-semiauto-skill.zip`) y súbalo en
+Comprima el contenido de la carpeta `skill/binance-semiauto` en un ZIP, con `SKILL.md` en la raíz (PowerShell:
+`Compress-Archive -Path skill\binance-semiauto\* -DestinationPath binance-semiauto-skill.zip`) y súbalo en
 Claude Desktop → Configuración → Capacidades → Skills. Para Claude Code, copie la carpeta en `~/.claude/skills/`.
 
 El skill le fija a Claude las reglas: un ticket por orden, nunca ejecutar sin su `SI <ticket>`, no reintentar,
