@@ -1,0 +1,129 @@
+# binance-semiauto
+
+Operador **semi-automático** para una cuenta personal de **Binance spot** (Binance Colombia / Binance.com),
+controlado desde Claude. Claude analiza y propone; **usted aprueba cada orden** escribiendo `SI <ticket>`;
+el servidor revalida los límites y ejecuta.
+
+Está construido con las buenas prácticas de **Freqtrade**, sin depender de Freqtrade ni de ninguna
+librería externa: solo Python 3.10+ estándar, para que pueda auditar el 100 % del código (≈1.000 líneas).
+
+## Arquitectura
+
+```
+Usted ──"SI T0007"──► Claude (skill binance-semiauto)
+                         │  herramientas MCP
+                         ▼
+                  server.py (local, en su equipo)
+                  ├─ strategy.py   EMA 21/55 + RSI + volumen, solo velas cerradas
+                  ├─ risk.py       límites duros + protections (no los decide Claude)
+                  ├─ engine.py     tickets de un solo uso, expiran en 120 s, revalidan precio
+                  ├─ ledger.py     estado + bitácora de auditoría append-only
+                  └─ exchange.py   API Binance firmada (HMAC), claves solo por variables de entorno
+                         │
+                         ▼
+                  Binance  (dry_run → testnet → live)
+```
+
+## Buenas prácticas de Freqtrade incluidas
+
+| Práctica Freqtrade | Aquí |
+|---|---|
+| `dry_run` por defecto | `mode: "dry_run"`: precios reales, billetera simulada |
+| Entorno de pruebas | `mode: "testnet"` (testnet.binance.vision, dinero ficticio, órdenes reales) |
+| `live` consciente | `mode: "live"` exige además `"live_confirmed": true` |
+| `stoploss` obligatorio | Sin stoploss negativo la configuración no carga |
+| `stoploss_on_exchange` | Tras cada compra se coloca un STOP_LOSS_LIMIT en Binance: protege aunque su PC esté apagado |
+| `minimal_roi` | Tabla de toma de ganancia por minutos abiertos |
+| `pair_whitelist` | Solo opera pares listados |
+| `max_open_trades`, `stake_amount` | Posiciones y monto por operación limitados |
+| Protections | `CooldownPeriod`, `StoplossGuard`, `MaxDrawdown` + pérdida diaria máxima + órdenes por día |
+| Sin look-ahead | La vela en curso se descarta; en backtest se entra al *open* de la vela siguiente |
+| Backtest con comisiones | Comisión y slippage en ambos lados; se compara con "comprar y mantener" |
+| Filtros del exchange | Respeta LOT_SIZE, PRICE_FILTER y MIN_NOTIONAL |
+| Kill switch (`/stopentry`) | Herramienta `halt`; reanudar exige escribir `REANUDAR` |
+
+## Seguridad: cuatro capas antes de que se mueva un dólar
+
+1. **Clave API sin retiros.** En modo `live`, el servidor consulta `apiRestrictions` al arrancar y **se niega
+   a operar** si la clave permite retiros, margen, futuros o transferencias, o si no tiene lista blanca de IP.
+2. **Aprobación en el cliente.** Configure Claude para pedir permiso en cada llamada a `execute_ticket`
+   (en Claude Desktop elija siempre *Permitir una vez*, nunca *Permitir siempre*; en Claude Code ya viene
+   `.claude/settings.json` con `ask`).
+3. **Confirmación textual por ticket.** `execute_ticket` solo acepta `SI T0007` para el ticket T0007. Un "sí"
+   genérico, "sí a todo" o el número de otro ticket se rechazan. Cada ticket es de un solo uso, expira a los
+   120 s y se anula si el precio se movió más de 0,5 %.
+4. **Límites duros en el servidor.** Whitelist, monto máximo, posiciones máximas, pérdida diaria, protections y
+   kill switch se revalidan en el momento de ejecutar. Claude no puede modificarlos: viven en `config.json`.
+
+Todo queda en `state/audit-<modo>.jsonl` (quién confirmó qué, cuándo y a qué precio).
+
+> **Honestidad sobre la capa 3:** técnicamente es Claude quien transmite su texto al servidor. La garantía
+> real de que *usted* aprobó es la capa 2 (el cuadro de permiso del cliente). No desactive esa capa.
+
+## Instalación
+
+### 1. Preparar
+```bash
+git clone <este repo> && cd binance-semiauto
+```
+```bash
+cp config.example.json config.json
+```
+```bash
+python -m unittest tests.test_all
+```
+
+### 2. Claves de Testnet
+1. Entre a https://testnet.binance.vision, inicie sesión con GitHub y genere una clave HMAC.
+2. Péguela **solo** en el archivo de configuración de Claude (paso 3), nunca en el chat.
+
+### 3. Conectar a Claude Desktop
+Copie el contenido de `claude_desktop_config.example.json` en el `claude_desktop_config.json` de Claude
+Desktop (Configuración → Desarrollador → Editar configuración), ajuste las rutas y reinicie Claude.
+Ponga `"mode": "testnet"` en `config.json`.
+
+Para Claude Code:
+```bash
+claude mcp add binance -e BSA_CONFIG=$PWD/config.json -e BINANCE_API_KEY=... -e BINANCE_API_SECRET=... -- python3 $PWD/server.py
+```
+
+### 4. Cargar el skill
+Suba la carpeta `skill/binance-semiauto` como skill (Claude Desktop: Configuración → Capacidades → Skills),
+o cópiela en `~/.claude/skills/` para Claude Code.
+
+### 5. Usar
+- "¿Cómo está mi cuenta?" → `status`
+- "Analiza BTC y ETH" → `analyze`
+- "Haz un backtest de SOL a 180 días" → `backtest`
+- "Compra 20 USDT de BTC" → ticket → usted escribe `SI T0003` → se ejecuta
+- "Para todo" → `halt`
+
+## Ruta recomendada a dinero real
+
+| Fase | Duración | Criterio para avanzar |
+|---|---|---|
+| `dry_run` | 1–2 semanas | Entiende cada ticket; el registro cuadra |
+| `testnet` | 2 semanas | Órdenes y stops se colocan sin errores; `sync_stops` detecta los stops ejecutados |
+| `live` pequeño | 1 mes | `stake_amount` 10–20 USDT, `max_daily_loss_usdt` bajo, solo con saldo que puede perder |
+
+Para `live`:
+- Clave **nueva**, solo *Enable Reading* + *Enable Spot & Margin Trading* (sin habilitar margen en la cuenta).
+- **Restringida a su IP**. Retiros desactivados.
+- `"mode": "live", "live_confirmed": true` en `config.json`.
+- Opcional: subcuenta de Binance con saldo acotado.
+
+## Personalizar la estrategia
+Los parámetros están en `config.json > strategy`. La lógica está en `bsa/strategy.py::populate` (equivalente a
+`populate_indicators` / `populate_entry_trend` / `populate_exit_trend` de Freqtrade). Después de cualquier cambio:
+backtest → dry_run → testnet. Desconfíe de resultados de backtest demasiado buenos (sobreajuste).
+
+## Limitaciones conocidas
+- Una sola estrategia y temporalidad; un par por backtest.
+- El backtest asume que el stop se llena al precio de stop (o al *open* si hay gap); en caídas violentas el
+  STOP_LOSS_LIMIT real puede no llenarse si el precio atraviesa el límite (margen de 0,5 %).
+- No hay alertas push: el sistema solo actúa mientras usted conversa con Claude. Las posiciones abiertas
+  quedan protegidas por el stop en el exchange.
+- Probado con pruebas unitarias y simulaciones; la conexión real a Testnet debe verificarla en su equipo.
+
+**Aviso:** esto es una herramienta, no una recomendación de inversión. Operar criptoactivos implica riesgo de
+pérdida total. Consulte a su contador sobre la declaración ante la DIAN.

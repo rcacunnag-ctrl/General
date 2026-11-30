@@ -1,0 +1,40 @@
+{
+  "mode": "dry_run",
+  "live_confirmed": false,
+  "quote": "USDT",
+  "pair_whitelist": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  "timeframe": "1h",
+  "startup_candles": 200,
+
+  "stake_amount": 20,
+  "max_order_usdt": 50,
+  "max_open_trades": 2,
+  "dry_run_wallet": 1000,
+  "fee": 0.001,
+  "slippage": 0.0005,
+
+  "stoploss": -0.03,
+  "stoploss_on_exchange": true,
+  "minimal_roi": {"0": 0.04, "240": 0.02, "720": 0.0},
+
+  "strategy": {
+    "ema_fast": 21,
+    "ema_slow": 55,
+    "rsi_period": 14,
+    "rsi_entry_min": 50,
+    "rsi_entry_max": 70,
+    "rsi_exit": 80,
+    "volume_ma": 20
+  },
+
+  "protections": {
+    "cooldown_candles": 2,
+    "stoploss_guard": {"lookback_hours": 24, "trade_limit": 2, "stop_hours": 12},
+    "max_drawdown": {"lookback_hours": 48, "max_pct": 0.08, "stop_hours": 24},
+    "max_daily_loss_usdt": 30,
+    "max_orders_per_day": 6
+  },
+
+  "ticket_ttl_seconds": 120,
+  "max_price_drift_pct": 0.005
+}
